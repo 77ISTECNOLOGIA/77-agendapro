@@ -155,7 +155,10 @@
           </div>
         </form>
 
-        <button id="btn-meus-agendamentos" class="link-secundario" type="button">Já tenho agendamento — ver meus horários</button>
+        <div class="meus-atalho">
+          <div class="meus-atalho-rotulo">Já tem agendamento?</div>
+          <button id="btn-meus-agendamentos" class="btn" type="button">Ver meus horários →</button>
+        </div>
       </div>
       <div class="tela-footer">
         <p class="credito-77">Sistema de agendamento criado por <strong>77 IS Tecnologia &amp; Inteligência</strong></p>
@@ -309,6 +312,14 @@
           <h1 class="tela-h1">Meus horários</h1>
           <p class="tela-sub">Agendamentos feitos com este WhatsApp.</p>
           <div id="card-plano" class="card-avisos hidden" style="margin:0 0 14px;"></div>
+          <div class="meus-abas">
+            <button type="button" class="meus-aba ativa" data-aba="proximos" id="aba-proximos">Próximos</button>
+            <button type="button" class="meus-aba" data-aba="historico">Histórico</button>
+          </div>
+          <div id="meus-filtros" class="meus-filtros hidden">
+            <select id="meus-mes" class="input" aria-label="Mês"></select>
+            <label class="meus-cancelados"><input type="checkbox" id="meus-cancelados"> Mostrar cancelados</label>
+          </div>
           <div id="lista-meus-agendamentos" class="lista-meus-agendamentos">
             <!-- Renderizado dinamicamente -->
           </div>

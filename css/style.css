@@ -937,3 +937,14 @@ body.cliente-77 .header-logo.logo-negocio { width: 38px; height: 38px; object-fi
 .lugar-seta { color: #6a6a80; font-size: 20px; }
 .lugar-x { border: 0; background: transparent; color: #8a8a98; font-size: 22px; line-height: 1; padding: 4px 8px; cursor: pointer; }
 .home-rodape { margin-top: 28px; text-align: center; font-size: 11px; color: #737373; }
+
+/* "Já tem agendamento?" na 1ª tela e as abas/filtros de "Meus horários" */
+.meus-atalho { margin-top: 22px; }
+.meus-atalho-rotulo { font-size: 13px; color: var(--text-dim); margin-bottom: 8px; text-align: center; }
+.meus-abas { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin: 0 0 14px; background: var(--surface, #14141c); border: 1px solid var(--border); border-radius: 12px; }
+.meus-aba { border: 0; background: transparent; color: var(--text-dim); padding: 10px; border-radius: 9px; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.meus-aba.ativa { background: var(--accent); color: #fff; }
+.meus-filtros { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin: 0 0 12px; }
+.meus-filtros.hidden { display: none; }
+.meus-filtros select.input { width: auto; flex: 0 1 auto; }
+.meus-cancelados { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text-dim); cursor: pointer; }

@@ -32,6 +32,7 @@ const state = {
   horariosCache: {},
 
   meusAgendamentos: [],
+  meusFiltro: { aba: 'proximos', mes: '', cancelados: false },
   remarcacao: { agendamentoId: null, profissionalId: null, duracaoMin: null, dataSelecionada: null, horarioSelecionado: null }
 };
 
@@ -490,6 +491,7 @@ function inicializarEventos() {
   });
 
   $('#btn-meus-agendamentos').addEventListener('click', abrirMeusAgendamentos);
+  ligarFiltrosMeusAgendamentos();
   $('#btn-voltar-6').addEventListener('click', () => mostrarTela(1));
   $('#btn-cancelar-remarcacao').addEventListener('click', () => {
     mostrarPainelLista();
@@ -1348,6 +1350,7 @@ async function abrirMeusAgendamentos() {
   }
 
   state.cliente.whatsapp = normalizarWhatsapp(whatsappRaw);
+  state.meusFiltro = { aba: 'proximos', mes: '', cancelados: false };   // sempre abre nos próximos horários
   carregarAssinatura();
   mostrarTela(6);
   mostrarPainelLista();
@@ -1372,33 +1375,40 @@ async function carregarMeusAgendamentos(silencioso = false) {
   }
 }
 
-function renderizarMeusAgendamentos() {
-  const container = $('#lista-meus-agendamentos');
-  const hojeChave = dataParaChave(new Date());
+// ---- "Meus horários": duas abas. Próximos = o que ainda vai acontecer (qualquer mês). Histórico = o que já passou, por mês,
+// com os cancelados escondidos até a pessoa pedir. (O servidor manda os últimos 60 dias.)
+const STATUS_EM_ABERTO = ['confirmado', 'aguardando_sinal', 'sinal_informado'];
+const NOMES_MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+
+// Regra pura (testada): separa os agendamentos para as duas abas
+function separarMeusAgendamentos(agendamentos, { hojeChave, mes, mostrarCancelados }) {
+  const quando = (a) => a.dataChave + ' ' + a.horario;
+  const proximos = agendamentos.filter((a) => STATUS_EM_ABERTO.includes(a.status) && a.dataChave >= hojeChave)
+    .sort((a, b) => quando(a).localeCompare(quando(b)));
+  const passados = agendamentos.filter((a) => !proximos.includes(a));
+  const meses = [...new Set([hojeChave.slice(0, 7), ...passados.filter((a) => mostrarCancelados || a.status !== 'cancelado').map((a) => a.dataChave.slice(0, 7))])].sort().reverse();
+  const mesEscolhido = meses.includes(mes) ? mes : hojeChave.slice(0, 7);
+  const historico = passados.filter((a) => a.dataChave.slice(0, 7) === mesEscolhido && (mostrarCancelados || a.status !== 'cancelado'))
+    .sort((a, b) => quando(b).localeCompare(quando(a)));
+  return { proximos, historico, meses, mes: mesEscolhido };
+}
+
+const nomeDoMes = (chave) => NOMES_MESES[Number(chave.slice(5, 7)) - 1] + ' de ' + chave.slice(0, 4);
+
+function cartaoDoAgendamento(a, hojeChave, noHistorico) {
   const diasSemana = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
   const labelStatus = { confirmado: 'Confirmado', concluido: 'Concluído', cancelado: 'Cancelado', aguardando_sinal: 'Aguardando sinal', sinal_informado: 'Pagamento informado' };
+  // Cliente só mexe sozinho até 1 dia (data corrida) antes do agendamento — em cima da hora, só falando direto com o estabelecimento.
+  const dentroDoPrazo = a.status === 'confirmado' && a.dataChave > hojeChave;
+  const jaRemarcou = (a.remarcacoesCliente || 0) >= 1;
+  const [ano, mes, dia] = a.dataChave.split('-').map(Number);
+  const dataStr = `${diasSemana[new Date(ano, mes - 1, dia).getDay()]}, ${formatarData(new Date(ano, mes - 1, dia))}`;
+  // no histórico, o que ficou "em aberto" mas já passou aparece como encerrado (o estabelecimento ainda não deu baixa)
+  const encerrado = noHistorico && STATUS_EM_ABERTO.includes(a.status);
+  const rotulo = encerrado ? 'Encerrado' : (labelStatus[a.status] || a.status);
+  const classe = encerrado ? 'concluido' : a.status;
 
-  if (state.meusAgendamentos.length === 0) {
-    container.innerHTML = '<div class="horario-placeholder">Nenhum agendamento encontrado com este WhatsApp.</div>';
-    return;
-  }
-
-  container.innerHTML = state.meusAgendamentos.map(a => {
-    // Cliente só mexe sozinho até 1 dia (data corrida) antes do agendamento —
-    // em cima da hora, só falando direto com o estabelecimento.
-    const dentroDoPrazo = a.status === 'confirmado' && a.dataChave > hojeChave;
-    const jaRemarcou = (a.remarcacoesCliente || 0) >= 1;
-    const [ano, mes, dia] = a.dataChave.split('-').map(Number);
-    const dataStr = `${diasSemana[new Date(ano, mes - 1, dia).getDay()]}, ${formatarData(new Date(ano, mes - 1, dia))}`;
-
-    return `
-      <div class="meu-agendamento-card">
-        <div class="meu-ag-topo">
-          <span class="meu-ag-data">${dataStr} • ${a.horario}</span>
-          <span class="meu-ag-status meu-ag-status-${a.status}">${labelStatus[a.status] || a.status}</span>
-        </div>
-        <div class="meu-ag-info">${escapeHtml(a.profissionalNome)} • ${(a.servicos || []).map(s => escapeHtml(s.nome)).join(' + ')}</div>
-        <div class="meu-ag-valor">${a.usaPlano ? 'Plano' : formatarMoeda(a.valorTotal)}</div>
+  const acoes = noHistorico ? '' : `
         ${a.status === 'aguardando_sinal' ? `
           <div class="meu-ag-acoes">
             <button class="btn-outline btn-mini-full" data-acao="pagar" data-id="${a.id}" type="button">Pagar sinal (${formatarMoeda(a.sinalValor)})</button>
@@ -1414,10 +1424,50 @@ function renderizarMeusAgendamentos() {
             <button class="btn-outline btn-mini-full btn-perigo-outline" data-acao="cancelar" data-id="${a.id}" type="button">Cancelar</button>
           </div>
           ${jaRemarcou ? '<div class="meu-ag-aviso">Já remarcado uma vez — pra remarcar de novo, fale com o estabelecimento.</div>' : ''}
-        ` : (a.status === 'confirmado' ? '<div class="meu-ag-aviso">Menos de 1 dia pro horário — pra alterar, fale direto com o estabelecimento.</div>' : '')}
+        ` : (a.status === 'confirmado' ? '<div class="meu-ag-aviso">Menos de 1 dia pro horário — pra alterar, fale direto com o estabelecimento.</div>' : '')}`;
+
+  return `
+      <div class="meu-agendamento-card">
+        <div class="meu-ag-topo">
+          <span class="meu-ag-data">${dataStr} • ${a.horario}</span>
+          <span class="meu-ag-status meu-ag-status-${classe}">${rotulo}</span>
+        </div>
+        <div class="meu-ag-info">${escapeHtml(a.profissionalNome)} • ${(a.servicos || []).map(s => escapeHtml(s.nome)).join(' + ')}</div>
+        <div class="meu-ag-valor">${a.usaPlano ? 'Plano' : formatarMoeda(a.valorTotal)}</div>${acoes}
       </div>
     `;
-  }).join('');
+}
+
+function renderizarMeusAgendamentos() {
+  const container = $('#lista-meus-agendamentos');
+  const hojeChave = dataParaChave(new Date());
+  const filtro = state.meusFiltro;
+  const r = separarMeusAgendamentos(state.meusAgendamentos, { hojeChave, mes: filtro.mes, mostrarCancelados: filtro.cancelados });
+  filtro.mes = r.mes;
+
+  $('#aba-proximos').textContent = r.proximos.length ? `Próximos (${r.proximos.length})` : 'Próximos';
+  $$('.meus-aba').forEach((b) => b.classList.toggle('ativa', b.dataset.aba === filtro.aba));
+  const noHistorico = filtro.aba === 'historico';
+  $('#meus-filtros').classList.toggle('hidden', !noHistorico);
+  const select = $('#meus-mes');
+  const opcoes = r.meses.map((m) => `<option value="${m}">${nomeDoMes(m)}</option>`).join('');
+  if (select.dataset.opcoes !== opcoes) { select.innerHTML = opcoes; select.dataset.opcoes = opcoes; }   // não redesenha à toa (a recarga automática fecharia a lista aberta)
+  select.value = r.mes;
+  $('#meus-cancelados').checked = filtro.cancelados;
+
+  const lista = noHistorico ? r.historico : r.proximos;
+  if (!lista.length) {
+    if (!state.meusAgendamentos.length) container.innerHTML = '<div class="horario-placeholder">Nenhum agendamento encontrado com este WhatsApp.</div>';
+    else if (noHistorico) container.innerHTML = `<div class="horario-placeholder">Nada em ${nomeDoMes(r.mes).toLowerCase()}.</div>`;
+    else container.innerHTML = '<div class="horario-placeholder">Você não tem horários marcados.</div>';
+    if (!noHistorico) {
+      container.insertAdjacentHTML('beforeend', '<button type="button" class="btn" id="meus-agendar" style="margin-top:12px;">Agendar agora →</button>');
+      $('#meus-agendar').addEventListener('click', () => mostrarTela(1));
+    }
+    return;
+  }
+
+  container.innerHTML = lista.map((a) => cartaoDoAgendamento(a, hojeChave, noHistorico)).join('');
 
   container.querySelectorAll('[data-acao="remarcar"]').forEach(btn => {
     btn.addEventListener('click', () => iniciarRemarcacao(btn.dataset.id));
@@ -1428,6 +1478,13 @@ function renderizarMeusAgendamentos() {
   container.querySelectorAll('[data-acao="cancelar"]').forEach(btn => {
     btn.addEventListener('click', () => confirmarCancelamento(btn.dataset.id));
   });
+}
+
+// Abas e filtros de "Meus horários" (ligados uma vez)
+function ligarFiltrosMeusAgendamentos() {
+  $$('.meus-aba').forEach((b) => b.addEventListener('click', () => { state.meusFiltro.aba = b.dataset.aba; renderizarMeusAgendamentos(); }));
+  $('#meus-mes').addEventListener('change', (e) => { state.meusFiltro.mes = e.target.value; renderizarMeusAgendamentos(); });
+  $('#meus-cancelados').addEventListener('change', (e) => { state.meusFiltro.cancelados = e.target.checked; renderizarMeusAgendamentos(); });
 }
 
 async function confirmarCancelamento(agendamentoId) {
