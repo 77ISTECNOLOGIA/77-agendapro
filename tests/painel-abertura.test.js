@@ -332,10 +332,42 @@ test('painel poupa leituras do Firestore: janela de dias, clientes e histórico 
   assert.match(admin, /function carregarClientes\(\)/);
   assert.match(admin, /if \(de\.value < state\.historicoDesde\) \{[\s\S]*?garantirHistorico\(pedido\)/, 'relatórios de período antigo baixam o que falta');
   assert.match(admin, /diaPedido < state\.historicoDesde[\s\S]*?garantirDia\(diaPedido\)/, 'agenda de dia antigo baixa só aquele dia');
-  assert.match(admin, /Promise\.all\(\[carregarClientes\(\), garantirHistorico\('2000-01-01'\)\]\)/, 'aba Clientes baixa clientes + histórico');
+  assert.match(admin, /carregarClientes\(\)\.then[\s\S]{0,200}garantirHistorico\('2000-01-01'\)\.then/, 'aba Clientes baixa clientes + histórico, sem um esperar o outro');
   assert.match(admin, /function modalNovoAgendamento\(\) \{\s*carregarClientes\(\)/);
   const fb = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'firebase.json'), 'utf8'));
   assert.equal(fb.firestore.indexes, 'firestore.indexes.json');
   const idx = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'firestore.indexes.json'), 'utf8'));
   assert.ok(idx.indexes.some((i) => i.collectionGroup === 'agendamentos' && i.fields.map((f) => f.fieldPath).join() === 'profissionalId,dataChave'), 'índice da janela por profissional');
+});
+
+test('aba Clientes: a lista aparece assim que as fichas chegam; o faturado entra depois, quando o histórico chega', async () => {
+  const extrair = (nome) => {
+    const i = admin.indexOf('function ' + nome + '(');
+    assert.ok(i >= 0, nome);
+    let j = admin.indexOf('{', admin.indexOf(')', i)), n = 0;
+    for (; j < admin.length; j++) { if (admin[j] === '{') n++; else if (admin[j] === '}' && --n === 0) break; }
+    return admin.slice(i, j + 1);
+  };
+  const els = {};
+  const el = (s) => (els[s] = els[s] || { textContent: '', innerHTML: '', value: '' });
+  let soltarHistorico;
+  const state = { viewAtual: 'clientes', clientesCarregados: false, historicoDesde: '2026-11-19', clientes: {}, agendamentos: {} };
+  const ctx = vm.createContext({
+    state, $: el, console, Date, Object, Promise, String,
+    escapeHtml: (x) => String(x), iniciais: () => 'MS', formatarWhatsapp: (x) => x, formatarMoeda: (v) => 'R$ ' + v.toFixed(2),
+    anotarAba: () => {},
+    carregarClientes: async () => { await null; state.clientes = { '5521999990001': { nome: 'Maria', totalAgendamentos: 2 } }; state.clientesCarregados = true; },
+    garantirHistorico: () => new Promise((ok) => { soltarHistorico = () => { state.historicoDesde = '2000-01-01'; state.agendamentos = { a: { status: 'concluido', clienteWhatsapp: '5521999990001', valorTotal: 90 } }; ok(); }; })
+  });
+  vm.runInContext(extrair('carregarDadosDeClientes') + '\n' + extrair('renderizarClientes'), ctx);
+  vm.runInContext('renderizarClientes()', ctx);
+  assert.match(els['#clientes-total'].textContent, /Carregando clientes/);
+  await new Promise((ok) => setImmediate(ok));
+  assert.match(els['#lista-clientes-admin'].innerHTML, /Maria/);                       // já aparece, mesmo sem o histórico
+  assert.match(els['#clientes-total'].textContent, /calculando o faturado/);
+  assert.match(els['#lista-clientes-admin'].innerHTML, /<div class="item-stat-num">…<\/div>/);
+  soltarHistorico();
+  await new Promise((ok) => setImmediate(ok));
+  assert.match(els['#lista-clientes-admin'].innerHTML, /R\$ 90\.00/);
+  assert.doesNotMatch(els['#clientes-total'].textContent, /calculando/);
 });

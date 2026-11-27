@@ -657,6 +657,8 @@ function ativarListenersTempoReal() {
   state.agendamentosJanela = {};
   state.clientes = {};
   state.clientesCarregados = false;
+  state.carregandoClientes = false;
+  filaHistorico = Promise.resolve();
   const fontes = new Set(['negocio', 'servicos', 'profissionais', 'agendamentos', 'clientes']);
   const chegaram = new Set();
   let cumprir, falhar;
@@ -729,6 +731,19 @@ function ativarListenersTempoReal() {
 const JANELA_DIAS_PASSADOS = 7;
 function chaveDiasAtras(n) { const d = new Date(); d.setDate(d.getDate() - n); return dataParaChave(d); }
 
+// Uma consulta que não responde não pode travar a aba (nem as próximas, que esperam na fila): falha depois de 20 s.
+function comLimite(promessa, ms = 20000) {
+  let relogio;
+  return Promise.race([promessa, new Promise((_, falhar) => { relogio = setTimeout(() => falhar(new Error('O banco não respondeu em ' + ms / 1000 + ' s')), ms); })]).finally(() => clearTimeout(relogio));
+}
+// Tempo de carregamento das abas sob demanda (para diagnosticar lentidão): localStorage.ap_diag_abas, últimas 12
+function anotarAba(aba, ms) {
+  try {
+    const lista = JSON.parse(localStorage.getItem('ap_diag_abas') || '[]');
+    lista.push({ em: new Date().toISOString(), aba, ms });
+    localStorage.setItem('ap_diag_abas', JSON.stringify(lista.slice(-12)));
+  } catch (_) { /* sem armazenamento: ok */ }
+}
 let filaHistorico = Promise.resolve();
 const emSerie = (fn) => { filaHistorico = filaHistorico.then(fn, fn); return filaHistorico; };
 function juntarAgendamentos() {
@@ -746,7 +761,7 @@ function garantirHistorico(deChave) {
   return emSerie(async () => {
     if (!deChave || deChave >= state.historicoDesde) return;
     if (!state.papel.verTodos && !state.papel.profissionalId) return;
-    const snap = await getDocs(consultaAgendamentos(where('dataChave', '>=', deChave), where('dataChave', '<', state.historicoDesde)));
+    const snap = await comLimite(getDocs(consultaAgendamentos(where('dataChave', '>=', deChave), where('dataChave', '<', state.historicoDesde))));
     snap.forEach((d) => { state.historico[d.id] = d.data(); });
     state.historicoDesde = deChave;
     juntarAgendamentos();
@@ -758,7 +773,7 @@ function garantirDia(chave) {
   return emSerie(async () => {
     if (!chave || chave >= state.historicoDesde || state.diasCarregados.has(chave)) return;
     if (!state.papel.verTodos && !state.papel.profissionalId) return;
-    const snap = await getDocs(consultaAgendamentos(where('dataChave', '==', chave)));
+    const snap = await comLimite(getDocs(consultaAgendamentos(where('dataChave', '==', chave))));
     snap.forEach((d) => { state.historico[d.id] = d.data(); });
     state.diasCarregados.add(chave);
     juntarAgendamentos();
@@ -767,10 +782,12 @@ function garantirDia(chave) {
 
 /** Lista de clientes: quem vê tudo baixa a coleção uma vez; os demais a derivam dos próprios agendamentos (histórico inteiro). */
 function carregarClientes() {
-  return emSerie(async () => {
+  // quem vê tudo lê as fichas direto, sem esperar na fila do histórico; os demais derivam a lista do próprio histórico
+  const naFila = !state.papel.verTodos ? emSerie : (fn) => fn();
+  return naFila(async () => {
     if (!state.papel.verTodos) {
       if (state.papel.profissionalId && state.historicoDesde > '2000-01-01') {
-        const snap = await getDocs(consultaAgendamentos(where('dataChave', '<', state.historicoDesde)));
+        const snap = await comLimite(getDocs(consultaAgendamentos(where('dataChave', '<', state.historicoDesde))));
         snap.forEach((d) => { state.historico[d.id] = d.data(); });
         state.historicoDesde = '2000-01-01';
       }
@@ -779,7 +796,7 @@ function carregarClientes() {
       return;
     }
     if (state.clientesCarregados) return;
-    const snap = await getDocs(query(collection(db, 'barbearias', state.barbeariaId, 'clientes'), where('donoVe', '==', true)));   // fichas do lado do dono (as de sócio são dele)
+    const snap = await comLimite(getDocs(query(collection(db, 'barbearias', state.barbeariaId, 'clientes'), where('donoVe', '==', true))));   // fichas do lado do dono (as de sócio são dele)
     const todos = {};
     snap.forEach((d) => { todos[d.id] = d.data(); });
     state.clientes = { ...todos, ...state.clientes };
@@ -1341,8 +1358,12 @@ function renderizarRelatorios() {
   if (!de.value || !ate.value || de.value > ate.value) return;
   if (de.value < state.historicoDesde) {            // período começa antes do que está carregado: baixa o que falta e redesenha
     $('#rel-sub').textContent = 'Carregando o período...';
+    ['#rel-faturamento', '#rel-atendimentos', '#rel-clientes', '#rel-cancelados'].forEach((s) => { $(s).textContent = '…'; });
+    ['#rel-ticket', '#rel-faltas'].forEach((s) => { $(s).textContent = ''; });
+    ['#rel-servicos', '#rel-profissionais'].forEach((s) => { $(s).innerHTML = '<div class="vazio-msg">Carregando...</div>'; });
     const pedido = de.value;
-    garantirHistorico(pedido).then(() => { if (de.value === pedido) renderizarRelatorios(); })
+    const inicio = Date.now();
+    garantirHistorico(pedido).then(() => { anotarAba('relatorios', Date.now() - inicio); if (de.value === pedido) renderizarRelatorios(); })
       .catch((err) => { console.error('Erro ao carregar o período:', err); $('#rel-sub').textContent = 'Não foi possível carregar o período. Tente de novo.'; });
     return;
   }
@@ -3121,20 +3142,30 @@ function renderizarCartaoEquipeConfig() {
 // ========================================
 // VIEW: CLIENTES
 // ========================================
+// Clientes: a lista aparece assim que as fichas chegam; o "Faturado" de cada um (que precisa do histórico inteiro) entra depois.
+// Antes a aba esperava as DUAS consultas, uma depois da outra, antes de mostrar qualquer coisa.
+function carregarDadosDeClientes() {
+  if (state.carregandoClientes) return;
+  state.carregandoClientes = true;
+  const inicio = Date.now();
+  const redesenhar = (nome) => { anotarAba(nome, Date.now() - inicio); if (state.viewAtual === 'clientes') renderizarClientes(); };
+  Promise.all([
+    carregarClientes().then(() => redesenhar('clientes')),
+    garantirHistorico('2000-01-01').then(() => redesenhar('historico-clientes'))
+  ])
+    .then(() => { state.carregandoClientes = false; })
+    .catch((err) => { state.carregandoClientes = false; console.error('Erro ao carregar clientes:', err); $('#clientes-total').textContent = 'Não foi possível carregar os clientes. Tente de novo.'; });
+}
+
 function renderizarClientes() {
-  // A lista de clientes e o histórico (para o "Faturado" de cada um) são baixados só quando esta aba é aberta
-  if (!state.clientesCarregados || state.historicoDesde > '2000-01-01') {
+  const faltaHistorico = state.historicoDesde > '2000-01-01';
+  if (!state.clientesCarregados || faltaHistorico) carregarDadosDeClientes();
+  if (!state.clientesCarregados) {
     $('#clientes-total').textContent = 'Carregando clientes...';
-    if (!state.carregandoClientes) {
-      state.carregandoClientes = true;
-      Promise.all([carregarClientes(), garantirHistorico('2000-01-01')])
-        .then(() => { state.carregandoClientes = false; if (state.viewAtual === 'clientes') renderizarClientes(); })
-        .catch((err) => { state.carregandoClientes = false; console.error('Erro ao carregar clientes:', err); $('#clientes-total').textContent = 'Não foi possível carregar os clientes. Tente de novo.'; });
-    }
     return;
   }
   const lista = Object.entries(state.clientes).map(([whats, c]) => ({ ...c, whatsapp: whats }));
-  $('#clientes-total').textContent = `${lista.length} cliente${lista.length !== 1 ? 's' : ''} cadastrado${lista.length !== 1 ? 's' : ''}`;
+  $('#clientes-total').textContent = `${lista.length} cliente${lista.length !== 1 ? 's' : ''} cadastrado${lista.length !== 1 ? 's' : ''}${faltaHistorico ? ' · calculando o faturado...' : ''}`;
 
   const filtro = ($('#busca-cliente').value || '').toLowerCase();
   const filtrados = filtro
@@ -3148,10 +3179,13 @@ function renderizarClientes() {
     return;
   }
 
+  // soma o faturado uma vez só (antes varria todos os agendamentos para CADA cliente)
+  const faturadoPor = {};
+  Object.values(state.agendamentos).forEach((a) => { if (a.status === 'concluido') faturadoPor[a.clienteWhatsapp] = (faturadoPor[a.clienteWhatsapp] || 0) + (a.valorTotal || 0); });
+
   $('#lista-clientes-admin').innerHTML = filtrados.map(c => {
     const total = c.totalAgendamentos || 0;
-    const ags = Object.values(state.agendamentos).filter(a => a.clienteWhatsapp === c.whatsapp && a.status === 'concluido');
-    const faturado = ags.reduce((s, a) => s + (a.valorTotal || 0), 0);
+    const faturado = faturadoPor[c.whatsapp] || 0;
     return `
       <div class="item-card">
         <div class="item-card-header">
@@ -3167,7 +3201,7 @@ function renderizarClientes() {
             <div class="item-stat-label">Visitas</div>
           </div>
           <div>
-            <div class="item-stat-num">${formatarMoeda(faturado)}</div>
+            <div class="item-stat-num">${faltaHistorico ? '…' : formatarMoeda(faturado)}</div>
             <div class="item-stat-label">Faturado</div>
           </div>
         </div>
