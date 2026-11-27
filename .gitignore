@@ -9,3 +9,6 @@ node_modules/
 scripts/serviceAccountKey.json
 
 backups/
+
+# materiais de divulgação (vídeos e artes): ficam só neste computador, não vão para o site
+marketing/
